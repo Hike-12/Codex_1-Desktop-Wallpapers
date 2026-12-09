@@ -67,6 +67,7 @@ impl<'window> Renderer<'window> {
             .request_device(
                 &wgpu::DeviceDescriptor {
                     label: Some("Wallpaper"),
+                    memory_hints: wgpu::MemoryHints::MemoryUsage,
                     required_limits: wgpu::Limits::downlevel_defaults()
                         .using_resolution(adapter.limits()),
                     ..Default::default()
@@ -238,10 +239,12 @@ impl<'window> Renderer<'window> {
     async fn prepare_shader(
         &self,
         source: &str,
-        artwork: Option<&texture::Artwork>,
+        artwork: Option<(&image::RgbaImage, bool)>,
     ) -> Result<PreparedShader> {
         let textured = artwork
-            .map(|artwork| texture::SceneTexture::new(&self.device, &self.queue, artwork))
+            .map(|(image, icons)| {
+                texture::SceneTexture::new(&self.device, &self.queue, image, icons)
+            })
             .transpose()?;
         let layout = textured.as_ref().map(|(layout, _)| {
             self.device

@@ -356,6 +356,91 @@ mod tests {
     use super::*;
 
     #[test]
+    fn icon_center_follows_the_image_when_a_list_item_moves() -> io::Result<()> {
+        use windows_sys::Win32::UI::{
+            Controls::*,
+            WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP},
+        };
+
+        struct List(HWND);
+        impl Drop for List {
+            fn drop(&mut self) {
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+
+        // Exercise the common control without changing Explorer's icon layout.
+        unsafe {
+            let init = INITCOMMONCONTROLSEX {
+                dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_LISTVIEW_CLASSES,
+            };
+            assert_ne!(InitCommonControlsEx(&init), 0);
+            let hwnd = CreateWindowExW(
+                0,
+                WC_LISTVIEWW,
+                ptr::null(),
+                WS_POPUP | LVS_ICON,
+                0,
+                0,
+                640,
+                480,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+            );
+            assert!(!hwnd.is_null());
+            let list = List(hwnd);
+            let images = ImageList_Create(32, 32, ILC_COLOR32, 1, 1);
+            assert_ne!(images, 0);
+            assert_ne!(ImageList_SetImageCount(images, 1), 0);
+            // The control owns its image list unless LVS_SHAREIMAGELISTS is set.
+            SendMessageW(list.0, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, images);
+            SendMessageW(list.0, LVM_SETICONSPACING, 0, 143 | (105 << 16));
+            let item = LVITEMW {
+                mask: LVIF_TEXT | LVIF_IMAGE,
+                pszText: w!("A label that wraps below the icon").cast_mut(),
+                ..std::mem::zeroed()
+            };
+            assert_eq!(
+                SendMessageW(list.0, LVM_INSERTITEMW, 0, &raw const item as isize),
+                0
+            );
+            let rects = IconRects::new(list.0)?;
+            let mut previous = None;
+            for position in [POINT { x: 73, y: 59 }, POINT { x: 417, y: 203 }] {
+                SendMessageW(
+                    list.0,
+                    LVM_SETITEMPOSITION32,
+                    0,
+                    &raw const position as isize,
+                );
+                let mut image = RECT {
+                    left: LVIR_ICON as i32,
+                    ..std::mem::zeroed()
+                };
+                assert_ne!(
+                    SendMessageW(list.0, LVM_GETITEMRECT, 0, &raw mut image as isize),
+                    0
+                );
+                let point = rects.center(0).expect("missing image bounds");
+                let center = (point.x, point.y);
+                assert_eq!(
+                    center,
+                    (
+                        (image.left + image.right) / 2,
+                        (image.top + image.bottom) / 2
+                    )
+                );
+                assert_ne!(Some(center), previous);
+                previous = Some(center);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn coordinates_are_local_even_to_a_monitor_left_of_primary() {
         let snapshot = Snapshot {
             spacing: [80, 96],

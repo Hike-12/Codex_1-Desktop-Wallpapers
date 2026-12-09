@@ -1,38 +1,75 @@
 use std::{
+    borrow::Cow,
+    fs::File,
+    io::{BufRead, BufReader, Cursor, Read, Seek},
     path::Path,
     time::{Duration, Instant},
 };
 
 use crate::{
     Result,
-    icons::{FIELD_BYTES, FIELD_HEIGHT, FIELD_WIDTH, IconLayout},
+    icons::{FIELD_HEIGHT, FIELD_WIDTH, IconLayout},
 };
 
 const TRANSITION: Duration = Duration::from_millis(650);
 const MAX_ARTWORK_EDGE: u32 = 4096;
 
 pub(crate) struct Artwork {
-    pixels: image::RgbaImage,
-    desktop_icons: bool,
+    data: ArtworkData,
+    pub(crate) desktop_icons: bool,
+}
+
+enum ArtworkData {
+    Encoded(Vec<u8>),
+    Pixels(image::RgbaImage),
 }
 
 impl Artwork {
     pub(crate) fn load(path: &Path, desktop_icons: bool) -> Result<Self> {
+        let mut file = BufReader::new(File::open(path)?);
+        let (width, height) = image_reader(&mut file)?.into_dimensions()?;
+        if width > MAX_ARTWORK_EDGE || height > MAX_ARTWORK_EDGE {
+            return Err(format!("Artwork exceeds the {MAX_ARTWORK_EDGE}-pixel limit").into());
+        }
+        file.rewind()?;
+        let length = file.get_ref().metadata()?.len();
+        // Keep an immutable copy for hotplug, even if someone edits the pack
+        // in place. Retain whichever representation costs fewer bytes.
+        let data = if length < u64::from(width) * u64::from(height) * 4 {
+            let mut bytes = Vec::with_capacity(length as usize);
+            file.take(length).read_to_end(&mut bytes)?;
+            ArtworkData::Encoded(bytes)
+        } else {
+            ArtworkData::Pixels(image_reader(file)?.decode()?.into_rgba8())
+        };
         Ok(Self {
-            pixels: Self::read(path)?.into_rgba8(),
+            data,
             desktop_icons,
         })
     }
 
-    pub(crate) fn read(path: &Path) -> Result<image::DynamicImage> {
-        let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(MAX_ARTWORK_EDGE);
-        limits.max_image_height = Some(MAX_ARTWORK_EDGE);
-        limits.max_alloc = Some(128 * 1024 * 1024);
-        reader.limits(limits);
-        Ok(reader.decode()?)
+    pub(crate) fn pixels(&self) -> Result<Cow<'_, image::RgbaImage>> {
+        Ok(match &self.data {
+            ArtworkData::Encoded(bytes) => {
+                Cow::Owned(image_reader(Cursor::new(bytes))?.decode()?.into_rgba8())
+            }
+            ArtworkData::Pixels(pixels) => Cow::Borrowed(pixels),
+        })
     }
+
+    pub(crate) fn read(path: &Path) -> Result<image::DynamicImage> {
+        Ok(image_reader(BufReader::new(File::open(path)?))?.decode()?)
+    }
+}
+
+fn image_reader<R: BufRead + Seek>(input: R) -> Result<image::ImageReader<R>> {
+    let mut reader = image::ImageReader::new(input).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_ARTWORK_EDGE);
+    limits.max_image_height = Some(MAX_ARTWORK_EDGE);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    Ok(reader)
 }
 
 pub(crate) struct SceneTexture {
@@ -53,9 +90,10 @@ impl SceneTexture {
     pub(crate) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        artwork: &Artwork,
+        artwork: &image::RgbaImage,
+        desktop_icons: bool,
     ) -> Result<(wgpu::BindGroupLayout, Self)> {
-        let (width, height) = artwork.pixels.dimensions();
+        let (width, height) = artwork.dimensions();
         let max = device.limits().max_texture_dimension_2d;
         if width > max || height > max {
             return Err(format!("Artwork exceeds this GPU's {max}-pixel texture limit").into());
@@ -67,17 +105,24 @@ impl SceneTexture {
             height,
             wgpu::TextureFormat::Rgba8UnormSrgb,
         );
-        upload(queue, &image, artwork.pixels.as_raw());
+        upload(queue, &image, artwork.as_raw());
+        // Bind zero-initialized texels for ambient scenes so packs can still
+        // sample the optional bindings without allocating full icon fields.
+        let (field_width, field_height) = if desktop_icons {
+            (FIELD_WIDTH, FIELD_HEIGHT)
+        } else {
+            (1, 1)
+        };
         let fields = ["Desktop icon field", "Desktop link field"].map(|label| {
             make_texture(
                 device,
                 label,
-                FIELD_WIDTH,
-                FIELD_HEIGHT,
+                field_width,
+                field_height,
                 wgpu::TextureFormat::Rgba8Unorm,
             )
         });
-        let icons = artwork.desktop_icons.then(|| {
+        let icons = desktop_icons.then(|| {
             if cfg!(windows) {
                 IconLayout {
                     radius: [0.05, 0.05],
@@ -87,13 +132,17 @@ impl SceneTexture {
                 IconLayout::demo()
             }
         });
-        let pixels = icons.as_ref().map_or_else(
-            || [vec![0; FIELD_BYTES], vec![0; FIELD_BYTES]],
-            |icons| [icons.rasterize(), icons.rasterize_links()],
-        );
-        for (field, pixels) in fields.iter().zip(&pixels) {
-            upload(queue, field, pixels);
-        }
+        let pixels = icons.as_ref().map_or_else(Default::default, |icons| {
+            let pixels = [icons.rasterize(), icons.rasterize_links()];
+            for (field, pixels) in fields.iter().zip(&pixels) {
+                upload(queue, field, pixels);
+            }
+            pixels
+        });
+        // A paused display may receive several scene selections before its
+        // next frame. Finish this upload now to release its staging memory.
+        let upload = queue.submit([]);
+        device.poll(wgpu::Maintain::WaitForSubmissionIndex(upload));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -250,4 +299,24 @@ fn upload(queue: &wgpu::Queue, texture: &wgpu::Texture, rgba: &[u8]) {
         },
         texture.size(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compressed_artwork_survives_pack_edits_for_new_displays() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("background.png");
+        let original = image::RgbaImage::from_pixel(128, 128, image::Rgba([10, 80, 40, 255]));
+        original.save(&path)?;
+        let artwork = Artwork::load(&path, true)?;
+        assert!(
+            matches!(&artwork.data, ArtworkData::Encoded(bytes) if bytes.len() < original.len())
+        );
+        std::fs::write(path, b"broken replacement")?;
+        assert_eq!(artwork.pixels()?.as_ref(), &original);
+        Ok(())
+    }
 }

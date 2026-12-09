@@ -111,7 +111,7 @@ The startup scene loader opens a selected video once renderers are available. WG
 
 ## Textured shader packs and desktop icons
 
-A WGSL pack can declare a contained `.jpg` file as `artwork`. The loader decodes it once for a scene change and prepares a textured pipeline on each display before committing the new scene. The renderer accepts artwork up to 4096 pixels on each axis, subject to the device's texture limits. The group 0 uniform layout is the same as for standalone WGSL.
+A WGSL pack can declare a contained image as `artwork`. The loader decodes it once for all current displays and prepares each textured pipeline before committing the new scene. For a newly connected display it keeps an immutable snapshot of the accepted artwork in the smaller of its encoded and RGBA representations. The renderer requests wgpu's memory-saving allocation policy. It accepts artwork up to 4096 pixels on each axis, subject to the device's texture limits. The group 0 uniform layout is the same as for standalone WGSL.
 
 | Group 1 binding | WGSL type | Contents |
 | --- | --- | --- |
@@ -120,7 +120,7 @@ A WGSL pack can declare a contained `.jpg` file as `artwork`. The loader decodes
 | 2 | `texture_2d<f32>` | Desktop icon influence sampled as linear data |
 | 3 | `texture_2d<f32>` | Nearby icon connections sampled as linear data |
 
-When `desktop_icons = true`, Windows polls Explorer's folder view through documented Shell COM interfaces. A worker reads item positions on request, converts them to screen coordinates, and assigns a visual ingredient from a hash of each Shell item ID. The render loop receives a snapshot and translates it into normalized coordinates per monitor. The reader starts only for an opted-in scene and the loop stops requesting new snapshots when all outputs pause. Platforms without an icon reader use a demonstration layout. A successful snapshot of an empty Windows desktop clears the influence field.
+When `desktop_icons = true`, a Windows worker enumerates Shell item IDs and asks Explorer's desktop list view for each icon image rectangle. It maps the rectangle's midpoint to screen pixels and hashes the item ID to pick a visual ingredient. Grid spacing sets the radius of the effect. If the list view is inaccessible, the worker uses Shell item positions and the view's DPI-scaled icon size. The render loop normalizes the centers per monitor and stops requesting snapshots when all outputs pause. An empty Windows desktop clears the field. Platforms without an icon reader use a demonstration layout. Ambient packs bind zero-filled 1×1 textures in the two icon slots. [Windows list-view rectangles](https://learn.microsoft.com/en-us/windows/win32/controls/lvm-getitemrect)
 
 The core adds overlapping radial stamps into a 320×180 texture when the layout changes. Its red channel stores combined influence, green identifies the dominant ingredient, blue stores the strongest stamp, and alpha measures overlap. Tidal Islands thresholds the combined influence into water, shoals, and connected sandbars. Midnight Wok uses the same field to shade ingredients, shared heat, and steam.
 
@@ -199,9 +199,9 @@ For a rendering problem, first try the built-in scene. If it draws, check the pa
 
 The workspace uses Rust 2024 and a committed Cargo lockfile. [CI](.github/workflows/ci.yml) runs formatting, Clippy with warnings denied, workspace tests, and a `wallp --help` smoke check on Windows, macOS, and Ubuntu. Native code is target-gated, so a Linux test run alone cannot exercise the Windows or macOS implementation.
 
-The [package workflow](.github/workflows/package.yml) builds FFmpeg from pinned source, embeds the decoder and the 15 wallpaper packs, and builds optimized wallp executables with the lockfile. Each platform archive contains only its executable. Windows also publishes the raw executable for direct downloads. Release assets are verified against `SHA256SUMS.txt`. macOS archives ship without Developer ID notarization.
+The [package workflow](.github/workflows/package.yml) builds FFmpeg from pinned source, embeds the decoder and the 16 wallpaper packs, and builds optimized wallp executables with the lockfile. Each platform archive contains only its executable. Windows also publishes the raw executable for direct downloads. Release assets are verified against `SHA256SUMS.txt`. macOS archives ship without Developer ID notarization.
 
-On first run, [the library](core-engine/src/library.rs) stages the collection and installs it in a single rename. The [Windows gallery](platform-win/src/gallery.rs) runs as a separate instance of the same executable. It uses the existing [named pipe](platform-win/src/ipc.rs) for live selection and control. Imports copy the original media, generate a thumbnail, and publish a pack only after its files are ready. Images use the existing shader texture bindings. [Releases](https://github.com/Hike-12/Codex_1-Desktop-Wallpapers/releases)
+On first run, [the library](core-engine/src/library.rs) stages the collection and installs it in a single rename. Existing libraries receive Cedar Shrine on upgrade. A collection marker records installation so a subsequent launch respects deletions. The [Windows gallery](platform-win/src/gallery.rs) runs as a separate instance of the same executable. It uses the existing [named pipe](platform-win/src/ipc.rs) for live selection and control. Imports copy the original media, generate a thumbnail, and publish a pack only after its files are ready. Images use the existing shader texture bindings. [Releases](https://github.com/Hike-12/Codex_1-Desktop-Wallpapers/releases)
 
 | Area | v0.1.0 verification |
 | --- | --- |

@@ -9,7 +9,7 @@ Stilltide (`wallp`) is a Rust and wgpu live wallpaper engine for Windows, macOS,
 ### Windows
 
 1. Download **wallp.exe** and double-click it. [Latest release](https://github.com/Hike-12/Codex_1-Desktop-Wallpapers/releases/latest)
-2. Maple Drift starts on your desktop and the gallery opens with all 15 wallpapers. Click any card to apply it.
+2. Maple Drift starts on your desktop and the gallery opens with all 16 wallpapers. Click any card to apply it.
 3. Choose **+ Upload Video / Image** or drop a file onto the gallery to import and apply it. Supported formats are MP4, WebM, MKV, JPG, PNG, and WebP.
 
 Close the gallery to keep the wallpaper running. Open it again from **Open Gallery** in the system tray or by double-clicking **wallp.exe**. The gallery controls pause, audio reactivity, cursor effects, rendering FPS, and whether wallp starts when you sign in. Cursor effects are off by default. Wallpapers such as Tidal Islands still respond to desktop icon positions. Choose **Return to Windows wallpaper** in the gallery or tray to stop wallp and reveal your normal Windows wallpaper.
@@ -29,7 +29,7 @@ Unpack the executable and run `./wallp`. The built-in collection is installed au
 
 ## Wallpaper collection
 
-[![Preview of all 15 Stilltide scenes](wallpapers/preview.jpg)](wallpapers/preview.jpg)
+[![Scenes from the Stilltide collection](wallpapers/preview.jpg)](wallpapers/preview.jpg)
 
 ### Interactive collection
 
@@ -55,8 +55,9 @@ Unpack the executable and run `./wallp`. The built-in collection is installed au
 | [Bioluminescent Bay](wallpapers/bioluminescent-bay) | Blue light follows breaking waves and gathers beneath the cursor |
 | [Cloud Sea](wallpapers/cloud-sea) | Cloud banks roll between mountain ridges in shifting dawn light |
 | [First Light Conservatory](wallpapers/first-light-conservatory) | Water beads run down glass while ferns sway and morning light shifts |
+| [Cedar Shrine](core-engine/wallpapers/cedar-shrine) | Mist drifts through a cedar grove around a wooden torii gate, and the ferns stir in the breeze |
 
-Windows reads Explorer's icon positions for the interactive packs. macOS and Linux use an animated demonstration layout. If Windows auto-arranges your icons, turn off **View → Auto arrange icons** in Explorer's desktop menu to place them freely. Ambient scenes animate on each supported platform. Cursor effects use pointer input where the desktop provides it. All 15 scenes render at the output resolution and ship with 3840×2160 textures upscaled from original generated artwork.
+Windows centers interactive effects on each Explorer icon's image. macOS and Linux use a demonstration layout. If Windows auto-arranges your icons, turn off **View → Auto arrange icons** in Explorer's desktop menu to place them freely. Ambient scenes animate on each supported platform. Cursor effects use pointer input where the desktop provides it. All scenes render at the output resolution. The original 15 packs ship with 3840×2160 textures. Cedar Shrine uses one texture at the generated artwork's native resolution.
 
 ## Wallpaper packs
 

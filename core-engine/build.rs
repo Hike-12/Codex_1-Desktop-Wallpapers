@@ -1,15 +1,19 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
-    println!("cargo:rerun-if-changed=../wallpapers");
     println!("cargo:rerun-if-env-changed=WALLP_FFMPEG_DIR");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let mut files = String::from("&[\n");
-    let mut packs = fs::read_dir("../wallpapers")
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.join("manifest.toml").is_file())
-        .collect::<Vec<_>>();
+    let mut packs = Vec::new();
+    for root in ["../wallpapers", "wallpapers"] {
+        println!("cargo:rerun-if-changed={root}");
+        packs.extend(
+            fs::read_dir(root)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.join("manifest.toml").is_file()),
+        );
+    }
     packs.sort();
     assert!(!packs.is_empty(), "missing bundled wallpaper packs");
     for pack in packs {
@@ -20,7 +24,7 @@ fn main() {
             .collect::<Vec<_>>();
         entries.sort();
         for path in entries {
-            let relative = path.strip_prefix("../wallpapers").unwrap();
+            let relative = path.strip_prefix(pack.parent().unwrap()).unwrap();
             files.push_str(&format!(
                 "({:?}, include_bytes!({:?})),\n",
                 relative.to_str().unwrap(),

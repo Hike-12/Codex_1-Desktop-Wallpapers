@@ -7,6 +7,8 @@ use std::{
 use crate::{Result, shader, texture, video};
 
 const BUILT_INS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/wallpapers.rs"));
+const ADDED_PACK: &str = "cedar-shrine";
+const COLLECTION_MARKER: &str = ".collection-16";
 pub const MEDIA_EXTENSIONS: &[&str] = &["mp4", "webm", "mkv", "jpg", "png", "webp"];
 
 pub fn folder() -> Result<PathBuf> {
@@ -24,6 +26,7 @@ pub fn install_built_ins(root: &Path) -> Result<bool> {
     match root.read_dir() {
         Ok(mut entries) => {
             if entries.next().transpose()?.is_some() {
+                install_added_pack(root)?;
                 return Ok(false);
             }
         }
@@ -38,10 +41,14 @@ pub fn install_built_ins(root: &Path) -> Result<bool> {
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(path, bytes)?;
     }
+    fs::write(staged.path().join(COLLECTION_MARKER), [])?;
     match fs::remove_dir(root) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
+            install_added_pack(root)?;
+            return Ok(false);
+        }
         Err(error) => return Err(error.into()),
     }
     match fs::rename(staged.path(), root) {
@@ -51,10 +58,37 @@ pub fn install_built_ins(root: &Path) -> Result<bool> {
                 .read_dir()
                 .is_ok_and(|mut entries| entries.next().is_some()) =>
         {
+            install_added_pack(root)?;
             Ok(false)
         }
         Err(error) => Err(error.into()),
     }
+}
+
+// An upgrade adds just the new pack. The marker lives outside the pack so
+// deleting it from the gallery is permanent across subsequent launches.
+fn install_added_pack(root: &Path) -> Result<()> {
+    let marker = root.join(COLLECTION_MARKER);
+    if marker.try_exists()? {
+        return Ok(());
+    }
+    let destination = root.join(ADDED_PACK);
+    if !destination.try_exists()? {
+        let parent = root.parent().ok_or("Invalid wallpaper library directory")?;
+        let staged = tempfile::tempdir_in(parent)?;
+        for &(name, bytes) in BUILT_INS {
+            if let Ok(relative) = Path::new(name).strip_prefix(ADDED_PACK) {
+                fs::write(staged.path().join(relative), bytes)?;
+            }
+        }
+        if let Err(error) = fs::rename(staged.path(), &destination)
+            && !destination.try_exists()?
+        {
+            return Err(error.into());
+        }
+    }
+    fs::write(marker, [])?;
+    Ok(())
 }
 
 pub fn thumbnail(pack: &Path) -> Result<image::DynamicImage> {
@@ -178,7 +212,7 @@ mod tests {
         let root = temp.path().join("wallpapers");
         fs::create_dir(&root)?;
         assert!(install_built_ins(&root)?);
-        assert_eq!(shader::installed_packs(&root)?.len(), 15);
+        assert_eq!(shader::installed_packs(&root)?.len(), 16);
         assert!(root.join("maple-drift/preview.jpg").is_file());
         let source = temp.path().join("Rain & Sky.png");
         image::RgbImage::new(12, 20).save(&source)?;
@@ -186,9 +220,34 @@ mod tests {
         assert_eq!(fs::read(pack.join("media.png"))?, fs::read(&source)?);
         assert!(pack.join("preview.jpg").is_file());
         assert!(!install_built_ins(&root)?);
-        assert_eq!(shader::installed_packs(&root)?.len(), 16);
+        assert_eq!(shader::installed_packs(&root)?.len(), 17);
         let _ = shader::SceneFile::resolve(pack)?;
         assert!(import(&root, &temp.path().join("unknown.bin")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn upgrade_adds_only_the_new_pack_and_respects_edits_and_deletion() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("wallpapers");
+        fs::create_dir(&root)?;
+        fs::write(root.join(".initialized"), [])?;
+        assert!(!install_built_ins(&root)?);
+        let shrine = root.join(ADDED_PACK);
+        let _ = shader::SceneFile::resolve(shrine.clone())?;
+        assert_eq!(shader::installed_packs(&root)?.len(), 1);
+        assert!(thumbnail(&shrine).is_ok());
+
+        fs::remove_file(root.join(COLLECTION_MARKER))?;
+        fs::write(shrine.join("scene.wgsl"), "custom shader")?;
+        assert!(!install_built_ins(&root)?);
+        assert_eq!(
+            fs::read_to_string(shrine.join("scene.wgsl"))?,
+            "custom shader"
+        );
+        trash_pack(&root, &shrine)?;
+        assert!(!install_built_ins(&root)?);
+        assert!(!shrine.exists());
         Ok(())
     }
 }

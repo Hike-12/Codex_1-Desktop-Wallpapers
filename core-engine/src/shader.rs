@@ -276,9 +276,7 @@ impl ShaderFile {
 
     fn apply_to(&self, renderer: &mut Renderer<'_>) -> Result<()> {
         if let Some((source, artwork)) = &self.last_good {
-            renderer.shader =
-                pollster::block_on(renderer.prepare_shader(source, artwork.as_ref()))?;
-            renderer.video = None;
+            set_shader_with_artwork(source, artwork.as_ref(), &mut [renderer])?;
         }
         Ok(())
     }
@@ -336,10 +334,12 @@ fn set_shader_with_artwork(
     if renderers.is_empty() {
         return Err("No wallpaper displays are available".into());
     }
+    let pixels = artwork.map(Artwork::pixels).transpose()?;
+    let texture = pixels.as_deref().zip(artwork.map(|art| art.desktop_icons));
     let pipelines = pollster::block_on(async {
         let mut pipelines = Vec::with_capacity(renderers.len());
         for renderer in renderers.iter() {
-            pipelines.push(renderer.prepare_shader(source, artwork).await?);
+            pipelines.push(renderer.prepare_shader(source, texture).await?);
         }
         Ok::<_, Box<dyn std::error::Error>>(pipelines)
     })?;
