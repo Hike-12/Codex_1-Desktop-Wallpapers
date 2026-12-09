@@ -1,6 +1,8 @@
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
+    io,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::{self, NonNull},
     sync::mpsc::{self, Receiver, SyncSender},
     thread,
@@ -17,17 +19,31 @@ use windows::{
             Variant::VARIANT,
         },
         UI::Shell::{
-            Common::ITEMIDLIST, IFolderView, ILGetSize, IShellBrowser, IShellWindows,
-            SID_STopLevelBrowser, SVGIO_ALLVIEW, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
+            Common::ITEMIDLIST, FOLDERVIEWMODE, IFolderView2, ILGetSize, IShellBrowser,
+            IShellWindows, SID_STopLevelBrowser, SVGIO_ALLVIEW, SWC_DESKTOP, SWFO_NEEDDISPATCH,
+            ShellWindows,
         },
     },
     core::Interface,
 };
 use windows_sys::{
     Win32::{
-        Foundation::{POINT, RECT},
-        Graphics::Gdi::ClientToScreen,
-        UI::WindowsAndMessaging::{FindWindowExW, IsWindowVisible},
+        Foundation::{GetLastError, HWND, INVALID_HANDLE_VALUE, POINT, RECT, SetLastError},
+        Graphics::Gdi::MapWindowPoints,
+        System::{
+            Memory::{
+                CreateFileMappingW, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
+                MapViewOfFile3, PAGE_READWRITE, UnmapViewOfFile, UnmapViewOfFile2,
+            },
+            Threading::{OpenProcess, PROCESS_VM_OPERATION},
+        },
+        UI::{
+            Controls::{LVIR_ICON, LVM_GETITEMRECT},
+            HiDpi::GetDpiForWindow,
+            WindowsAndMessaging::{
+                FindWindowExW, GetWindowThreadProcessId, IsWindowVisible, SendMessageW,
+            },
+        },
     },
     w,
 };
@@ -113,11 +129,7 @@ impl Apartment {
                 .0;
             let list = FindWindowExW(coords, ptr::null_mut(), w!("SysListView32"), ptr::null());
             let coords = if list.is_null() { coords } else { list };
-            let mut origin = POINT { x: 0, y: 0 };
-            if ClientToScreen(coords, &mut origin) == 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-            let folder: IFolderView = shell_view.cast()?;
+            let folder: IFolderView2 = shell_view.cast()?;
             let mut spacing = windows::Win32::Foundation::POINT::default();
             folder
                 .GetSpacing(&mut spacing)
@@ -134,6 +146,21 @@ impl Apartment {
                 .ItemCount(SVGIO_ALLVIEW)
                 .map_err(|error| format!("enumerate desktop icons: {error}"))?
                 .clamp(0, MAX_ICONS);
+            if count == 0 {
+                return Ok(snapshot);
+            }
+            let rects = if list.is_null() {
+                None
+            } else {
+                IconRects::new(list).ok()
+            };
+            // If the list view is inaccessible, the Shell view still supplies
+            // item positions and the icon size in logical pixels.
+            let mut icon_size = 0;
+            if rects.is_none() {
+                folder.GetViewModeAndIconSize(&mut FOLDERVIEWMODE::default(), &mut icon_size)?;
+                icon_size = (icon_size * GetDpiForWindow(coords) as i32 + 48) / 96;
+            }
             for index in 0..count {
                 let Ok(pidl) = folder.Item(index) else {
                     continue;
@@ -141,24 +168,137 @@ impl Apartment {
                 let Some(pidl) = NonNull::new(pidl).map(ItemId) else {
                     continue;
                 };
-                let Ok(point) = folder.GetItemPosition(pidl.0.as_ptr()) else {
+                let point = if let Some(rects) = &rects {
+                    rects.center(index)
+                } else {
+                    folder
+                        .GetItemPosition(pidl.0.as_ptr())
+                        .ok()
+                        .map(|position| POINT {
+                            x: position.x + spacing[0] / 2,
+                            y: position.y + icon_size / 2,
+                        })
+                };
+                let Some(mut center) = point else {
                     continue;
                 };
+                SetLastError(0);
+                if MapWindowPoints(coords, ptr::null_mut(), &mut center, 1) == 0
+                    && GetLastError() != 0
+                {
+                    return Err(io::Error::last_os_error().into());
+                }
                 let bytes = std::slice::from_raw_parts(
                     pidl.0.as_ptr().cast::<u8>(),
                     ILGetSize(Some(pidl.0.as_ptr())) as usize,
                 );
                 let mut identity = DefaultHasher::new();
                 bytes.hash(&mut identity);
-                snapshot.icons.push((
-                    [
-                        origin.x + point.x + spacing[0] / 2,
-                        origin.y + point.y + spacing[1] / 3,
-                    ],
-                    (identity.finish() % 5) as u8,
-                ));
+                snapshot
+                    .icons
+                    .push(([center.x, center.y], (identity.finish() % 5) as u8));
             }
             Ok(snapshot)
+        }
+    }
+}
+
+// Explorer hosts a SysListView32 below SHELLDLL_DefView. Its item indices
+// correspond to IFolderView::Item. LVIR_ICON excludes the variable-height label.
+// Common-control messages do not marshal pointers between processes. Share one
+// RECT for the snapshot and pass Explorer its own view of that same rectangle.
+struct IconRects {
+    list: HWND,
+    process: OwnedHandle,
+    local: MEMORY_MAPPED_VIEW_ADDRESS,
+    remote: MEMORY_MAPPED_VIEW_ADDRESS,
+}
+
+impl IconRects {
+    fn new(list: HWND) -> io::Result<Self> {
+        unsafe {
+            let mut pid = 0;
+            if GetWindowThreadProcessId(list, &mut pid) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let process = OpenProcess(PROCESS_VM_OPERATION, 0, pid);
+            if process.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let process = OwnedHandle::from_raw_handle(process);
+            let mapping = CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                ptr::null(),
+                PAGE_READWRITE,
+                0,
+                size_of::<RECT>() as u32,
+                ptr::null(),
+            );
+            if mapping.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let mapping = OwnedHandle::from_raw_handle(mapping);
+            let local = MapViewOfFile(mapping.as_raw_handle(), FILE_MAP_WRITE, 0, 0, 0);
+            if local.Value.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let remote = MapViewOfFile3(
+                mapping.as_raw_handle(),
+                process.as_raw_handle(),
+                ptr::null(),
+                0,
+                0,
+                0,
+                PAGE_READWRITE,
+                ptr::null_mut(),
+                0,
+            );
+            if remote.Value.is_null() {
+                let error = io::Error::last_os_error();
+                UnmapViewOfFile(local);
+                return Err(error);
+            }
+            Ok(Self {
+                list,
+                process,
+                local,
+                remote,
+            })
+        }
+    }
+
+    fn center(&self, index: i32) -> Option<POINT> {
+        unsafe {
+            let rect = self.local.Value.cast::<RECT>();
+            (&raw mut (*rect).left).write_volatile(LVIR_ICON as i32);
+            // Synchronous on the icon worker so Explorer has finished using
+            // the mapping before it can be reused or unmapped.
+            if SendMessageW(
+                self.list,
+                LVM_GETITEMRECT,
+                index as usize,
+                self.remote.Value as isize,
+            ) == 0
+            {
+                return None;
+            }
+            let rect = rect.read_volatile();
+            if rect.right <= rect.left || rect.bottom <= rect.top {
+                return None;
+            }
+            Some(POINT {
+                x: rect.left + (rect.right - rect.left) / 2,
+                y: rect.top + (rect.bottom - rect.top) / 2,
+            })
+        }
+    }
+}
+
+impl Drop for IconRects {
+    fn drop(&mut self) {
+        unsafe {
+            UnmapViewOfFile2(self.process.as_raw_handle(), self.remote, 0);
+            UnmapViewOfFile(self.local);
         }
     }
 }
