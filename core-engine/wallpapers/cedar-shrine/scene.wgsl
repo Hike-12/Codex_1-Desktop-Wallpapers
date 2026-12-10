@@ -40,12 +40,14 @@ fn falling_leaf(screen: vec2<f32>, aspect: f32, t: f32, lane: f32, color: vec3<f
     let d = (screen - center) * vec2(aspect, 1.0);
     if (dot(d, d) > 0.000196) { return color; }
     let axis = vec2(cos(phase), sin(phase));
-    let along = dot(d, axis) / (0.009 + 0.0015 * lane);
+    let along = dot(d, axis) / (0.009 + 0.0015 * (lane % 3.0));
     let across = dot(d, vec2(-axis.y, axis.x)) / (0.0018 + 0.0022 * abs(sin(phase * 1.6)));
     let edge = abs(across) + along * along;
     let fade = smoothstep(0.02, 0.12, age) * (1.0 - smoothstep(0.70, 0.86, age));
-    let copper = mix(vec3(0.21, 0.075, 0.019), vec3(0.61, 0.30, 0.073), 0.5 + 0.5 * sin(phase));
-    return mix(color, copper, fade * (1.0 - smoothstep(0.65, 1.12, edge)));
+    let shade = select(vec3(0.21, 0.075, 0.019), vec3(0.035, 0.115, 0.049), lane >= 3.0);
+    let sunlit = select(vec3(0.61, 0.30, 0.073), vec3(0.19, 0.37, 0.12), lane >= 3.0);
+    let leaf = mix(shade, sunlit, 0.5 + 0.5 * sin(phase));
+    return mix(color, leaf, fade * (1.0 - smoothstep(0.65, 1.12, edge)));
 }
 
 @fragment
@@ -86,7 +88,7 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
                    smoothstep(0.001, 0.018, luminance));
     let daylight = smoothstep(0.12, 0.34, luminance);
     var scene = clearing_color * mix(pine, vec3(1.43, 1.35, 1.23), daylight);
-    for (var lane = 0; lane < 3; lane++) {
+    for (var lane = 0; lane < 5; lane++) {
         scene = falling_leaf(screen, globals.resolution.x / globals.resolution.y, t, f32(lane), scene);
     }
     return vec4(scene, 1.0);
