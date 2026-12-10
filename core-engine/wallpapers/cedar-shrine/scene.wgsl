@@ -35,7 +35,7 @@ fn falling_leaf(screen: vec2<f32>, aspect: f32, t: f32, lane: f32, color: vec3<f
     let age = fract(cycle);
     let seed = hash(vec2(gust, 17.0 + lane));
     let phase = seed * 6.28 + age * 9.0;
-    let center = vec2(0.05 + 0.59 * seed + (0.28 * age + 0.033 * sin(phase)) / aspect,
+    let center = vec2(0.05 + 0.59 * seed + (0.15 * age + 0.018 * sin(phase)) / aspect,
                       0.12 + 0.12 * hash(vec2(gust, 41.0)) + 0.56 * age);
     let d = (screen - center) * vec2(aspect, 1.0);
     if (dot(d, d) > 0.000196) { return color; }
@@ -65,9 +65,9 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     // Vary the wind across the ferns and canopy. Neutral wood and stone stay still.
     let leaves = smoothstep(0.014, 0.10, still.g - max(still.r, still.b));
     let gust = 0.65 + 0.35 * sin(t * 0.83 - uv.x * 6.0);
-    let breeze = gust * (sin(t * 2.1 - uv.x * 13.0 + uv.y * 8.0)
-        + 0.35 * sin(t * 3.3 - uv.x * 29.0));
-    let sway = leaves * breeze * vec2(0.0041, 0.00094);
+    let breeze = gust * (sin(t * 1.55 - uv.x * 13.0 + uv.y * 8.0)
+        + 0.35 * sin(t * 2.45 - uv.x * 29.0));
+    let sway = leaves * breeze * vec2(0.0022, 0.00050);
     let woods = textureSample(forest, linear_sampler, uv + sway).rgb * vec3(0.33, 0.37, 0.44) * (1.0 - 0.22 * leaves);
 
     // Two depths of mist drift across the clearing and catch the morning light.
