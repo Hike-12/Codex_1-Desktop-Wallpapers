@@ -78,7 +78,14 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let mist = clearing * (0.04 + smoothstep(0.24, 0.77, wisps) * (0.24 + 0.25 * light));
     let band = (uv.y - 0.65 - 0.032 * sin(uv.x * 8.0 + t * 0.21)) / 0.10;
     let ground_fog = exp(-band * band) * clearing * mist_noise(uv * vec2(8.0, 19.0) - vec2(t * 0.34, 0.0));
-    var scene = mix(woods, vec3(0.34, 0.43, 0.46), mist + 0.36 * ground_fog);
+    let clearing_color = mix(woods, vec3(0.38, 0.46, 0.37), mist + 0.36 * ground_fog);
+    // Cool the deepest bark shadows, then open up the silver daylight
+    // above the gate. Intermediate tones carry the forest's pine green.
+    let luminance = dot(clearing_color, vec3(0.2126, 0.7152, 0.0722));
+    let pine = mix(vec3(0.67, 0.83, 1.24), vec3(0.43, 0.71, 0.65),
+                   smoothstep(0.001, 0.018, luminance));
+    let daylight = smoothstep(0.12, 0.34, luminance);
+    var scene = clearing_color * mix(pine, vec3(1.43, 1.35, 1.23), daylight);
     for (var lane = 0; lane < 3; lane++) {
         scene = falling_leaf(screen, globals.resolution.x / globals.resolution.y, t, f32(lane), scene);
     }
